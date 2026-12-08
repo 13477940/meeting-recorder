@@ -27,7 +27,7 @@ pub struct Capture {
     pub display: String,
     /// target = window 時比對的 App 名稱
     pub app: String,
-    /// target = region 時的 x,y,w,h（點，相對所選螢幕左上角）
+    /// target = region 時的 x,y,w,h，相對所選螢幕左上角（macOS 是點，Windows 是實際像素）
     pub region: [f64; 4],
     pub fps: u32,
     /// 720 | 1080

@@ -171,6 +171,26 @@ pub fn new_session(opts: &RecordOptions, now: chrono::DateTime<chrono::Local>, f
     }
 }
 
+/// 開始錄影時的提醒可能不只一則，換行接起來
+pub fn add_notice(notice: &mut Option<String>, msg: String) {
+    *notice = Some(match notice.take() {
+        Some(n) => format!("{n}\n{msg}"),
+        None => msg,
+    });
+}
+
+/// 區域與螢幕（0,0,sw,sh）取交集；完全在螢幕外回傳 None。
+/// 回傳 (x, y, w, h, 是否被裁過)，讓呼叫端決定要不要提醒。
+pub fn clamp_region(x: f64, y: f64, w: f64, h: f64, sw: f64, sh: f64) -> Option<(f64, f64, f64, f64, bool)> {
+    let (x0, y0) = (x.max(0.0), y.max(0.0));
+    let (x1, y1) = ((x + w).min(sw), (y + h).min(sh));
+    if x1 - x0 < 2.0 || y1 - y0 < 2.0 {
+        return None;
+    }
+    let clipped = x0 != x || y0 != y || x1 != x + w || y1 != y + h;
+    Some((x0, y0, x1 - x0, y1 - y0, clipped))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,5 +199,13 @@ mod tests {
         assert_eq!(output_size(1920.0, 1080.0, 720), (1280, 720));
         assert_eq!(output_size(1512.0, 982.0, 720), (1280, 832));
         assert_eq!(output_size(3840.0, 2160.0, 1080), (1920, 1080));
+    }
+    #[test]
+    fn region_clamp() {
+        assert_eq!(clamp_region(100.0, 100.0, 640.0, 360.0, 1512.0, 982.0), Some((100.0, 100.0, 640.0, 360.0, false)));
+        // 預設 1280×720 放在 1024×640 的小螢幕上：裁成整個螢幕
+        assert_eq!(clamp_region(0.0, 0.0, 1280.0, 720.0, 1024.0, 640.0), Some((0.0, 0.0, 1024.0, 640.0, true)));
+        assert_eq!(clamp_region(-10.0, 900.0, 640.0, 360.0, 1512.0, 982.0), Some((0.0, 900.0, 630.0, 82.0, true)));
+        assert_eq!(clamp_region(1600.0, 0.0, 640.0, 360.0, 1512.0, 982.0), None);
     }
 }

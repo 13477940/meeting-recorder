@@ -79,7 +79,7 @@ impl App {
             "{}|{}|{}|{}",
             self.rec.as_ref().map(|r| if r.is_paused() { "p" } else { "r" }).unwrap_or("-"),
             j.running.is_some(),
-            recorder::display_count(),
+            recorder::display_sig(),
             toml::to_string(&self.cfg).unwrap_or_default()
         )
     }
@@ -279,6 +279,8 @@ impl App {
                         let notice = r.notice.clone();
                         self.rec = Some(r);
                         if let Some(n) = notice {
+                            // MessageBox 期間計時器不會跑，先把圖示切成錄影中
+                            self.refresh(true);
                             message("已開始錄影", &n);
                         }
                     }

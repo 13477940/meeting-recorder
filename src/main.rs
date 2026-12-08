@@ -42,7 +42,7 @@ meeting-recorder — 會議錄影、錄音與逐字稿
   meeting-recorder record [選項]
       --name <會議名稱>        預設用時間
       --root <輸出根目錄>      預設 ~/Movies/MeetingRecorder
-      --display <id> | --app <名稱> | --region x,y,w,h   預設主螢幕；id 見 sources，可和 --region 合用
+      --display <id> | --app <名稱> | --region x,y,w,h   預設主螢幕；id 見 sources（Windows 是 \\\\.\\DISPLAYn 或 n，從 1 起算），可和 --region 合用
       --fps <1|2|5|15>         預設 2
       --res <720|1080>         預設 720
       --codec <hevc|h264>      預設 hevc
@@ -151,23 +151,23 @@ fn cmd_record(rest: &[String]) -> Result<()> {
     let mut duration: Option<f64> = None;
     let mut pause_at: Option<f64> = None;
     let mut resume_at: Option<f64> = None;
+    let mut target_from_cli = false;
     let mut a = Args { v: rest, i: 0 };
     while a.i < rest.len() {
         let f = rest[a.i].as_str();
         match f {
             "--name" => o.name = a.value(f)?.into(),
             "--root" => o.root = PathBuf::from(a.value(f)?),
-            "--display" => {
-                o.display = Some(a.value(f)?.into());
-                if !matches!(o.target, Target::Region { .. }) {
-                    o.target = Target::Display;
-                }
+            "--display" => o.display = Some(a.value(f)?.into()),
+            "--app" => {
+                o.target = Target::App { name: a.value(f)?.into() };
+                target_from_cli = true;
             }
-            "--app" => o.target = Target::App { name: a.value(f)?.into() },
             "--region" => {
                 let p: Vec<f64> = a.value(f)?.split(',').map(|s| s.trim().parse()).collect::<Result<_, _>>()?;
                 let [x, y, w, h] = p[..] else { bail!("--region 格式為 x,y,w,h") };
                 o.target = Target::Region { x, y, w, h };
+                target_from_cli = true;
             }
             "--fps" => o.fps = a.value(f)?.parse()?,
             "--res" => o.resolution = a.value(f)?.parse()?,
@@ -190,6 +190,10 @@ fn cmd_record(rest: &[String]) -> Result<()> {
             _ => bail!("不認得的選項：{f}"),
         }
         a.i += 1;
+    }
+    // 只給 --display 時錄整個螢幕，不沿用設定檔裡的區域或視窗
+    if o.display.is_some() && !target_from_cli {
+        o.target = Target::Display;
     }
     if !matches!(o.fps, 1 | 2 | 5 | 15 | 30) {
         bail!("--fps 只接受 1、2、5、15（30 供比對用）");

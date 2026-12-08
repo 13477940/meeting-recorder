@@ -297,10 +297,14 @@ impl Recording {
                 notice = n;
                 screen = m.device_name().ok();
                 let (mw, mh) = (m.width()?, m.height()?);
-                if *x < 0.0 || *y < 0.0 || x + w > mw as f64 || y + h > mh as f64 {
-                    bail!("指定區域 {x},{y},{w},{h} 超出螢幕範圍（{mw}×{mh}），請重設區域或換螢幕");
+                // Windows 的螢幕寬高與裁切都是實際像素
+                let Some((x, y, w, h, clipped)) = crate::common::clamp_region(*x, *y, *w, *h, mw as f64, mh as f64) else {
+                    bail!("指定區域 {x},{y},{w},{h} 完全在螢幕外（{mw}×{mh}），請重設區域或換螢幕");
+                };
+                if clipped {
+                    crate::common::add_notice(&mut notice, format!("指定區域超出螢幕（{mw}×{mh}），這場只錄螢幕內的 {x:.0},{y:.0},{w:.0},{h:.0}"));
                 }
-                let crop = (*x as u32, *y as u32, *w as u32, *h as u32);
+                let crop = (x as u32, y as u32, w as u32, h as u32);
                 (Item::M(m), crop.2, crop.3, Some(crop))
             }
             Target::Display => {
@@ -530,7 +534,11 @@ pub fn list_sources() -> Result<String> {
     Ok(out)
 }
 
-/// 螢幕數量（選單用來判斷要不要重建）
-pub fn display_count() -> usize {
-    Monitor::enumerate().map(|v| v.len()).unwrap_or(0)
+/// 螢幕裝置名稱清單（選單用來判斷要不要重建；插拔後重新編號、數量不變也要偵測到）
+pub fn display_sig() -> String {
+    Monitor::enumerate()
+        .map(|v| v.iter().filter_map(|m| m.device_name().ok()).collect::<Vec<_>>().join(","))
+        .unwrap_or_default()
+        + "|"
+        + &Monitor::primary().and_then(|m| m.device_name()).unwrap_or_default()
 }

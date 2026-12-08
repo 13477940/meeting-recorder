@@ -135,11 +135,14 @@ impl Recording {
             }
             Target::Region { x, y, w, h } => {
                 let (sw, sh) = (screen.width() as f64, screen.height() as f64);
-                if *x < 0.0 || *y < 0.0 || x + w > sw || y + h > sh {
-                    bail!("指定區域 {x},{y},{w},{h} 超出螢幕範圍（{sw:.0}×{sh:.0}），請重設區域或換螢幕");
+                let Some((x, y, w, h, clipped)) = crate::common::clamp_region(*x, *y, *w, *h, sw, sh) else {
+                    bail!("指定區域 {x},{y},{w},{h} 完全在螢幕外（{sw:.0}×{sh:.0}），請重設區域或換螢幕");
+                };
+                if clipped {
+                    crate::common::add_notice(&mut notice, format!("指定區域超出螢幕（{sw:.0}×{sh:.0}），這場只錄螢幕內的 {x:.0},{y:.0},{w:.0},{h:.0}"));
                 }
                 let f = SCContentFilter::create().with_display(&screen).with_excluding_windows(&[]).build()?;
-                (f, *w, *h, Some(CGRect::new(*x, *y, *w, *h)))
+                (f, w, h, Some(CGRect::new(x, y, w, h)))
             }
         };
         // SCDisplay 寬高是點；Retina 實際像素是兩倍，輸出尺寸以點計算即可
