@@ -60,13 +60,13 @@ define_class!(
         }
         #[unsafe(method(pauseResume:))]
         fn pause_resume(&self, _s: Option<&AnyObject>) {
-            let mut rec = self.ivars().rec.borrow_mut();
-            if let Some(r) = rec.as_mut() {
-                let res = if r.is_paused() { r.resume() } else { r.pause() };
-                if let Err(e) = res {
-                    drop(rec);
-                    self.alert("暫停／繼續失敗", &format!("{e:#}"));
-                }
+            // 借用只留在這個區塊內：refresh_title 和 alert 也會借 rec，重疊會 panic 讓 App 直接結束
+            let res = {
+                let mut rec = self.ivars().rec.borrow_mut();
+                rec.as_mut().map(|r| if r.is_paused() { r.resume() } else { r.pause() })
+            };
+            if let Some(Err(e)) = res {
+                self.alert("暫停／繼續失敗", &format!("{e:#}"));
             }
             self.refresh_title();
         }
