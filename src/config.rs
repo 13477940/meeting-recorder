@@ -23,9 +23,11 @@ pub struct Config {
 pub struct Capture {
     /// display | window | region
     pub target: String,
+    /// 錄哪個螢幕（display、region 用）：macOS 是 display id，Windows 是裝置名稱（\\.\DISPLAY2）；空字串＝主螢幕
+    pub display: String,
     /// target = window 時比對的 App 名稱
     pub app: String,
-    /// target = region 時的 x,y,w,h（點）
+    /// target = region 時的 x,y,w,h（點，相對所選螢幕左上角）
     pub region: [f64; 4],
     pub fps: u32,
     /// 720 | 1080
@@ -84,6 +86,7 @@ impl Default for Capture {
     fn default() -> Self {
         Self {
             target: "display".into(),
+            display: String::new(),
             app: String::new(),
             region: [0.0, 0.0, 1280.0, 720.0],
             fps: 2,

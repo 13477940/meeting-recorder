@@ -86,6 +86,7 @@
 
 - 用 ScreenCaptureKit 的 `SCStream`。Rust 端可用 `screencapturekit` crate，或直接用 `objc2-screen-capture-kit`。(inferred: 未實查 crate 目前的版本、維護狀態，以及兩者涵蓋的 API)
 - 擷取範圍有三種：整個螢幕、單一視窗（例如會議軟體）、指定區域。預設是使用者上次的選擇。
+- 多螢幕：整個螢幕和指定區域可以選錄哪個螢幕（`capture.display`；macOS 存 display id，Windows 存裝置名稱 `\\.\DISPLAYn`，空值＝主螢幕）。選單每次打開都重新列出螢幕；設定的螢幕不在時改錄主螢幕並提醒。一次只錄一個螢幕。
 - 每秒張數：用 `minimumFrameInterval` 設定，**預設每秒 2 張**，可調成 1、2、5、15。ScreenCaptureKit 在畫面沒變時不會送新的一張；這點要實測，看靜止畫面時 callback 的次數。(inferred: 未實查)
 - 解析度：預設 1280×720，和現有錄影一致，可選 1080p。設定 `SCStreamConfiguration` 的寬高，交給系統縮放，不要自己在 CPU 上縮。
 - 游標：預設要錄，因為會議中常用游標指東西。
@@ -231,6 +232,7 @@ Kubernetes
 ```toml
 [capture]
 target = "display"        # display | window | region
+display = ""              # 空值＝主螢幕；見 `meeting-recorder sources`
 fps = 2
 width = 1280
 height = 720

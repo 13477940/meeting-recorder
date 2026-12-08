@@ -220,20 +220,41 @@ fn audio_loop(shared: &Shared, track: Track, device_id: Option<String>) -> Resul
 
 pub struct Recording {
     pub dir: PathBuf,
+    /// 開始時的提醒（例如設定的螢幕不在，改錄主螢幕）
+    pub notice: Option<String>,
     shared: Arc<Shared>,
     capture: Option<CaptureControl<Capturer, Box<dyn std::error::Error + Send + Sync>>>,
     threads: Vec<JoinHandle<()>>,
     session: Session,
 }
 
-fn monitor_for(target: &Target) -> Result<Monitor> {
-    match target {
-        Target::Display { id: Some(i) } => Monitor::enumerate()?
-            .into_iter()
-            .nth(*i as usize)
-            .ok_or_else(|| anyhow!("找不到第 {i} 個螢幕")),
-        _ => Ok(Monitor::primary()?),
-    }
+/// 依裝置名稱（\\.\DISPLAY2）找螢幕；找不到就用主螢幕並回傳提醒
+fn monitor_for(display: &Option<String>) -> Result<(Monitor, Option<String>)> {
+    let primary = Monitor::primary()?;
+    let Some(want) = display else { return Ok((primary, None)) };
+    let found = Monitor::enumerate()?.into_iter().find(|m| {
+        // 也接受序號（2 ＝ \\.\DISPLAY2），方便命令列輸入
+        m.device_name().is_ok_and(|n| n.eq_ignore_ascii_case(want)) || m.index().is_ok_and(|i| i.to_string() == *want)
+    });
+    Ok(match found {
+        Some(m) => (m, None),
+        None => (primary, Some(format!("找不到設定的螢幕（{want}），可能已拔除，這場改錄主螢幕"))),
+    })
+}
+
+/// 目前接著的螢幕：(裝置名稱, 選單標籤)
+pub fn displays() -> Vec<(String, String)> {
+    let primary = Monitor::primary().ok().and_then(|m| m.device_name().ok());
+    Monitor::enumerate()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|m| {
+            let dev = m.device_name().ok()?;
+            let name = m.name().unwrap_or_else(|_| dev.trim_start_matches("\\\\.\\").to_string());
+            let main = if primary.as_deref() == Some(dev.as_str()) { "・主螢幕" } else { "" };
+            Some((dev, format!("{name}（{}×{}{main}）", m.width().unwrap_or(0), m.height().unwrap_or(0))))
+        })
+        .collect()
 }
 
 fn find_window(name: &str) -> Result<Window> {
@@ -263,6 +284,8 @@ impl Recording {
             M(Monitor),
             W(Window),
         }
+        let mut notice = None;
+        let mut screen: Option<String> = None;
         let (item, src_w, src_h, crop) = match &opts.target {
             Target::App { name } => {
                 let w = find_window(name)?;
@@ -270,13 +293,20 @@ impl Recording {
                 (Item::W(w), ww, wh, None)
             }
             Target::Region { x, y, w, h } => {
-                let m = monitor_for(&opts.target)?;
+                let (m, n) = monitor_for(&opts.display)?;
+                notice = n;
+                screen = m.device_name().ok();
                 let (mw, mh) = (m.width()?, m.height()?);
-                let crop = (*x as u32, *y as u32, (*w as u32).min(mw), (*h as u32).min(mh));
+                if *x < 0.0 || *y < 0.0 || x + w > mw as f64 || y + h > mh as f64 {
+                    bail!("指定區域 {x},{y},{w},{h} 超出螢幕範圍（{mw}×{mh}），請重設區域或換螢幕");
+                }
+                let crop = (*x as u32, *y as u32, *w as u32, *h as u32);
                 (Item::M(m), crop.2, crop.3, Some(crop))
             }
-            Target::Display { .. } => {
-                let m = monitor_for(&opts.target)?;
+            Target::Display => {
+                let (m, n) = monitor_for(&opts.display)?;
+                notice = n;
+                screen = m.device_name().ok();
                 let (mw, mh) = (m.width()?, m.height()?);
                 (Item::M(m), mw, mh, None)
             }
@@ -298,7 +328,10 @@ impl Recording {
                 mic: opts.mic,
             },
         )?;
-        let session = crate::common::new_session(opts, now, file_name, width, height);
+        let mut session = crate::common::new_session(opts, now, file_name, width, height);
+        if let Some(s) = &screen {
+            session.target = format!("{}@display:{s}", session.target);
+        }
         session.save(&dir)?;
 
         let shared = Arc::new(Shared {
@@ -367,7 +400,7 @@ impl Recording {
                 }
             }));
         }
-        Ok(Self { dir, shared, capture: Some(capture), threads, session })
+        Ok(Self { dir, notice, shared, capture: Some(capture), threads, session })
     }
 
     pub fn is_paused(&self) -> bool {
@@ -482,9 +515,9 @@ pub fn windows_list() -> Vec<(String, String)> {
 }
 
 pub fn list_sources() -> Result<String> {
-    let mut out = String::from("螢幕（--display 用序號）：\n");
-    for (i, m) in Monitor::enumerate()?.iter().enumerate() {
-        out.push_str(&format!("  {i}: {}x{}\n", m.width().unwrap_or(0), m.height().unwrap_or(0)));
+    let mut out = String::from("螢幕（--display 用裝置名稱或序號）：\n");
+    for (dev, label) in displays() {
+        out.push_str(&format!("  {dev}  {label}\n"));
     }
     out.push_str("視窗（--app 用程式名稱或標題部分比對）：\n");
     for (p, t) in windows_list() {
@@ -495,4 +528,9 @@ pub fn list_sources() -> Result<String> {
         out.push_str(&format!("  {}{} id={}\n", if d { "* " } else { "  " }, name, id));
     }
     Ok(out)
+}
+
+/// 螢幕數量（選單用來判斷要不要重建）
+pub fn display_count() -> usize {
+    Monitor::enumerate().map(|v| v.len()).unwrap_or(0)
 }

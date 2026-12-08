@@ -57,6 +57,7 @@ struct App {
     job: Arc<Mutex<Job>>,
     recent: Vec<PathBuf>,
     mics: Vec<(String, String, bool)>,
+    displays: Vec<(String, String)>,
     windows: Vec<(String, String)>,
     tray: TrayIcon,
     /// 上次建選單時的狀態；狀態沒變就不重建，免得打開中的選單被關掉
@@ -75,9 +76,10 @@ impl App {
     fn state_sig(&self) -> String {
         let j = self.job.lock().unwrap();
         format!(
-            "{}|{}|{}",
+            "{}|{}|{}|{}",
             self.rec.as_ref().map(|r| if r.is_paused() { "p" } else { "r" }).unwrap_or("-"),
             j.running.is_some(),
+            recorder::display_count(),
             toml::to_string(&self.cfg).unwrap_or_default()
         )
     }
@@ -148,7 +150,18 @@ impl App {
         let ta = |x: &dyn IsMenuItem| {
             let _ = t.append(x);
         };
-        check(&ta, "target:display", "主螢幕", true, c.capture.target == "display");
+        check(&ta, "target:display", "整個螢幕", true, c.capture.target == "display");
+        // 錄哪個螢幕；螢幕數量變了會重建選單
+        let sc = Submenu::new("螢幕", c.capture.target != "window");
+        let _ = sc.append(&CheckMenuItem::with_id("screen:main", "主螢幕（跟著系統設定）", true, c.capture.display.is_empty(), None));
+        self.displays = recorder::displays();
+        for (i, (dev, label)) in self.displays.iter().enumerate() {
+            let _ = sc.append(&CheckMenuItem::with_id(format!("screen:{i}"), label, true, c.capture.display.eq_ignore_ascii_case(dev), None));
+        }
+        if !c.capture.display.is_empty() && !self.displays.iter().any(|(d, _)| d.eq_ignore_ascii_case(&c.capture.display)) {
+            let _ = sc.append(&CheckMenuItem::with_id("screen:gone", format!("未連接的螢幕（{}）：開始時改錄主螢幕", c.capture.display), false, true, None));
+        }
+        let _ = t.append(&sc);
         let _ = t.append(&PredefinedMenuItem::separator());
         self.windows = recorder::windows_list();
         for (i, (p, title)) in self.windows.iter().enumerate().take(20) {
@@ -262,7 +275,13 @@ impl App {
                 let mut o = crate::record_options_from_config(&self.cfg);
                 o.name = String::new();
                 match Recording::start(&o) {
-                    Ok(r) => self.rec = Some(r),
+                    Ok(r) => {
+                        let notice = r.notice.clone();
+                        self.rec = Some(r);
+                        if let Some(n) = notice {
+                            message("已開始錄影", &n);
+                        }
+                    }
                     Err(e) => message("無法開始錄影", &format!("{e:#}")),
                 }
             }
@@ -307,6 +326,12 @@ impl App {
                 }
             }
             "target" => self.save_cfg(|c| c.capture.target = "display".into()),
+            "screen" => {
+                let dev = if arg == "main" { Some(String::new()) } else { idx.and_then(|i| self.displays.get(i)).map(|d| d.0.clone()) };
+                if let Some(dev) = dev {
+                    self.save_cfg(|c| c.capture.display = dev);
+                }
+            }
             "win" => {
                 if let Some((p, t)) = idx.and_then(|i| self.windows.get(i).cloned()) {
                     let name = if p.is_empty() { t } else { p };
@@ -418,6 +443,7 @@ fn run_inner() -> Result<()> {
         job: Arc::new(Mutex::new(Job::default())),
         recent: vec![],
         mics: vec![],
+        displays: vec![],
         windows: vec![],
         tray,
         menu_sig: String::new(),

@@ -42,7 +42,7 @@ meeting-recorder — 會議錄影、錄音與逐字稿
   meeting-recorder record [選項]
       --name <會議名稱>        預設用時間
       --root <輸出根目錄>      預設 ~/Movies/MeetingRecorder
-      --display <id> | --app <名稱> | --region x,y,w,h   預設主螢幕
+      --display <id> | --app <名稱> | --region x,y,w,h   預設主螢幕；id 見 sources，可和 --region 合用
       --fps <1|2|5|15>         預設 2
       --res <720|1080>         預設 720
       --codec <hevc|h264>      預設 hevc
@@ -157,7 +157,12 @@ fn cmd_record(rest: &[String]) -> Result<()> {
         match f {
             "--name" => o.name = a.value(f)?.into(),
             "--root" => o.root = PathBuf::from(a.value(f)?),
-            "--display" => o.target = Target::Display { id: Some(a.value(f)?.parse()?) },
+            "--display" => {
+                o.display = Some(a.value(f)?.into());
+                if !matches!(o.target, Target::Region { .. }) {
+                    o.target = Target::Display;
+                }
+            }
             "--app" => o.target = Target::App { name: a.value(f)?.into() },
             "--region" => {
                 let p: Vec<f64> = a.value(f)?.split(',').map(|s| s.trim().parse()).collect::<Result<_, _>>()?;
@@ -201,6 +206,9 @@ fn cmd_record(rest: &[String]) -> Result<()> {
     }
 
     let mut rec = Recording::start(&o)?;
+    if let Some(n) = &rec.notice {
+        eprintln!("注意：{n}");
+    }
     eprintln!("錄影中 → {}（Ctrl-C 停止）", rec.dir.display());
     let wall = std::time::Instant::now();
     let mut reason = None;
@@ -336,12 +344,13 @@ pub(crate) fn record_options_from_config(c: &config::Config) -> RecordOptions {
             let [x, y, w, h] = c.capture.region;
             Target::Region { x, y, w, h }
         }
-        _ => Target::Display { id: None },
+        _ => Target::Display,
     };
     RecordOptions {
         name: String::new(),
         root: c.output_root(),
         target,
+        display: (!c.capture.display.is_empty()).then(|| c.capture.display.clone()),
         fps: c.capture.fps,
         resolution: c.capture.resolution,
         codec: c.encode.video_codec,

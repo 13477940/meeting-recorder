@@ -21,18 +21,18 @@ pub const MIN_FREE_WHILE_RECORDING: u64 = 500 * 1024 * 1024;
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Target {
-    /// display_id；None 表示主螢幕
-    Display { id: Option<u32> },
+    /// 整個螢幕（哪個螢幕看 RecordOptions::display）
+    Display,
     /// 指定 App 的最前面一個視窗（名稱、bundle id 或執行檔名稱部分比對）
     App { name: String },
-    /// 主螢幕上的一塊區域（點座標）
+    /// 所選螢幕上的一塊區域（相對該螢幕左上角的點座標）
     Region { x: f64, y: f64, w: f64, h: f64 },
 }
 
 impl Target {
     pub fn describe(&self) -> String {
         match self {
-            Target::Display { id } => format!("display:{}", id.map(|i| i.to_string()).unwrap_or("main".into())),
+            Target::Display => "display".into(),
             Target::App { name } => format!("app:{name}"),
             Target::Region { x, y, w, h } => format!("region:{x},{y},{w},{h}"),
         }
@@ -44,6 +44,8 @@ pub struct RecordOptions {
     pub name: String,
     pub root: PathBuf,
     pub target: Target,
+    /// 錄哪個螢幕（Display、Region 用）：macOS 是 CGDirectDisplayID，Windows 是裝置名稱（\\.\DISPLAY2）；None＝主螢幕
+    pub display: Option<String>,
     pub fps: u32,
     /// 720 或 1080：短邊目標
     pub resolution: u32,

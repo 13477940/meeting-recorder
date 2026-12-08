@@ -11,10 +11,10 @@ use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication, NSApplicationActivationPolicy, NSControlStateValueOff,
-    NSControlStateValueOn, NSMenu, NSMenuDelegate, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSSecureTextField, NSStatusBar,
+    NSControlStateValueOn, NSMenu, NSMenuDelegate, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSScreen, NSSecureTextField, NSStatusBar,
     NSStatusItem, NSTextField, NSVariableStatusItemLength, NSView, NSWorkspace,
 };
-use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSTimer, NSURL};
+use objc2_foundation::{NSNumber, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSTimer, NSURL};
 use screencapturekit::prelude::AudioInputDevice;
 
 use crate::config::Config;
@@ -34,6 +34,7 @@ pub struct Ivars {
     job: Arc<Mutex<Job>>,
     recent: RefCell<Vec<PathBuf>>,
     mics: RefCell<Vec<AudioInputDevice>>,
+    screens: RefCell<Vec<(String, String)>>,
 }
 
 define_class!(
@@ -137,6 +138,12 @@ define_class!(
         fn target_display(&self, _s: Option<&AnyObject>) {
             self.update_cfg(|c| c.capture.target = "display".into());
         }
+        #[unsafe(method(setScreen:))]
+        fn set_screen(&self, s: Option<&AnyObject>) {
+            let i = tag(s);
+            let id = if i < 0 { String::new() } else { self.ivars().screens.borrow().get(i as usize).map(|s| s.0.clone()).unwrap_or_default() };
+            self.update_cfg(|c| c.capture.display = id);
+        }
         #[unsafe(method(targetApp:))]
         fn target_app(&self, _s: Option<&AnyObject>) {
             let cur = self.ivars().cfg.borrow().capture.app.clone();
@@ -153,7 +160,7 @@ define_class!(
         fn target_region(&self, _s: Option<&AnyObject>) {
             let r = self.ivars().cfg.borrow().capture.region;
             let cur = format!("{},{},{},{}", r[0], r[1], r[2], r[3]);
-            if let Some(v) = self.prompt("擷取指定區域", "主螢幕上的區域 x,y,寬,高（點座標，左上角為 0,0）：", &cur, false) {
+            if let Some(v) = self.prompt("擷取指定區域", "所選螢幕上的區域 x,y,寬,高（點座標，該螢幕左上角為 0,0）：", &cur, false) {
                 let p: Vec<f64> = v.split(',').filter_map(|s| s.trim().parse().ok()).collect();
                 if let [x, y, w, h] = p[..] {
                     if w > 0.0 && h > 0.0 {
@@ -269,6 +276,22 @@ fn tag(s: Option<&AnyObject>) -> isize {
     .unwrap_or(0)
 }
 
+/// 目前接著的螢幕：(display id, 選單標籤)。第一個是主螢幕（有選單列的那個）。
+/// NSScreenNumber 就是 CGDirectDisplayID，和 ScreenCaptureKit 的 display_id 相同。
+fn screens(mtm: MainThreadMarker) -> Vec<(String, String)> {
+    let key = NSString::from_str("NSScreenNumber");
+    NSScreen::screens(mtm)
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| {
+            let id = s.deviceDescription().objectForKey(&key)?.downcast::<NSNumber>().ok()?.unsignedIntValue();
+            let sz = s.frame().size;
+            let main = if i == 0 { "・主螢幕" } else { "" };
+            Some((id.to_string(), format!("{}（{:.0}×{:.0}{main}）", s.localizedName(), sz.width, sz.height)))
+        })
+        .collect()
+}
+
 fn activate(mtm: MainThreadMarker) {
     NSApplication::sharedApplication(mtm).activate();
 }
@@ -296,6 +319,7 @@ impl Controller {
             job: Arc::new(Mutex::new(Job::default())),
             recent: RefCell::new(vec![]),
             mics: RefCell::new(vec![]),
+            screens: RefCell::new(vec![]),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -468,6 +492,20 @@ impl Controller {
         self.add(&t, &app_label, Some(sel!(targetApp:)), 0, cfg.capture.target == "window", editable);
         let r = cfg.capture.region;
         self.add(&t, &format!("指定區域：{}×{}…", r[2], r[3]), Some(sel!(targetRegion:)), 0, cfg.capture.target == "region", editable);
+        // 哪個螢幕：整個螢幕、指定區域都用；每次開選單重新列，插拔後立即反映
+        t.addItem(&NSMenuItem::separatorItem(mtm));
+        self.add(&t, "螢幕（整個螢幕、指定區域用）", None, 0, false, false);
+        let screen_on = editable && cfg.capture.target != "window";
+        let list = screens(mtm);
+        let want = &cfg.capture.display;
+        self.add(&t, "主螢幕（跟著系統設定）", Some(sel!(setScreen:)), -1, want.is_empty(), screen_on);
+        for (i, (id, label)) in list.iter().enumerate() {
+            self.add(&t, label, Some(sel!(setScreen:)), i as isize, want == id, screen_on);
+        }
+        if !want.is_empty() && !list.iter().any(|(id, _)| id == want) {
+            self.add(&t, &format!("未連接的螢幕（{want}）：開始時改錄主螢幕"), None, 0, true, false);
+        }
+        *self.ivars().screens.borrow_mut() = list;
         let f = self.submenu(&s, &format!("每秒張數：{}", cfg.capture.fps));
         for v in [1, 2, 5, 15] {
             self.add(&f, &format!("{v} 張"), Some(sel!(setFps:)), v, cfg.capture.fps == v as u32, editable);
@@ -569,7 +607,12 @@ impl Controller {
         }
         match Recording::start(&o) {
             Ok(r) => {
+                let notice = r.notice.clone();
                 *self.ivars().rec.borrow_mut() = Some(r);
+                self.refresh_title();
+                if let Some(n) = notice {
+                    self.alert("已開始錄影", &n);
+                }
             }
             Err(e) => {
                 let msg = format!("{e:#}");

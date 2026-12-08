@@ -51,12 +51,24 @@ impl SCStreamOutputTrait for Output {
 
 pub struct Recording {
     pub dir: PathBuf,
+    /// 開始時的提醒（例如設定的螢幕不在，改錄主螢幕）
+    pub notice: Option<String>,
     stream: SCStream,
     shared: Arc<Shared>,
     session: Session,
     started: Instant,
     paused_since: Option<Instant>,
     paused_total: Duration,
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGMainDisplayID() -> u32;
+}
+
+/// 系統的主螢幕（有選單列的那個）
+pub fn main_display_id() -> u32 {
+    unsafe { CGMainDisplayID() }
 }
 
 fn host_now() -> f64 {
@@ -77,19 +89,31 @@ impl Recording {
             anyhow!("取得螢幕內容失敗（多半是沒有「螢幕與系統錄音」權限）：{e:?}")
         })?;
         let displays = content.displays();
-        let main = displays.first().cloned().ok_or_else(|| anyhow!("找不到螢幕"))?;
+        // 螢幕清單不保證第一個是主螢幕，用 CGMainDisplayID 找
+        let main_id = main_display_id();
+        let main = displays
+            .iter()
+            .find(|d| d.display_id() == main_id)
+            .or(displays.first())
+            .cloned()
+            .ok_or_else(|| anyhow!("找不到螢幕"))?;
+        let mut notice = None;
+        let screen = match &opts.display {
+            None => main,
+            Some(want) => match displays.iter().find(|d| d.display_id().to_string() == *want) {
+                Some(d) => d.clone(),
+                None => {
+                    notice = Some(format!("找不到設定的螢幕（{want}），可能已拔除，這場改錄主螢幕"));
+                    main
+                }
+            },
+        };
+        let screen_id = screen.display_id();
 
         let (filter, src_w, src_h, source_rect) = match &opts.target {
-            Target::Display { id } => {
-                let d = match id {
-                    Some(id) => displays
-                        .iter()
-                        .find(|d| d.display_id() == *id)
-                        .cloned()
-                        .ok_or_else(|| anyhow!("找不到 display {id}"))?,
-                    None => main.clone(),
-                };
-                let f = SCContentFilter::create().with_display(&d).with_excluding_windows(&[]).build()?;
+            Target::Display => {
+                let d = &screen;
+                let f = SCContentFilter::create().with_display(d).with_excluding_windows(&[]).build()?;
                 (f, d.width() as f64, d.height() as f64, None)
             }
             Target::App { name } => {
@@ -110,7 +134,11 @@ impl Recording {
                 (f, fr.size.width, fr.size.height, None)
             }
             Target::Region { x, y, w, h } => {
-                let f = SCContentFilter::create().with_display(&main).with_excluding_windows(&[]).build()?;
+                let (sw, sh) = (screen.width() as f64, screen.height() as f64);
+                if *x < 0.0 || *y < 0.0 || x + w > sw || y + h > sh {
+                    bail!("指定區域 {x},{y},{w},{h} 超出螢幕範圍（{sw:.0}×{sh:.0}），請重設區域或換螢幕");
+                }
+                let f = SCContentFilter::create().with_display(&screen).with_excluding_windows(&[]).build()?;
                 (f, *w, *h, Some(CGRect::new(*x, *y, *w, *h)))
             }
         };
@@ -154,7 +182,10 @@ impl Recording {
         let file_name = "recording.mov";
         let writer = Writer::new(&dir.join(file_name), &wcfg)?;
 
-        let session = crate::common::new_session(opts, now, file_name, width, height);
+        let mut session = crate::common::new_session(opts, now, file_name, width, height);
+        if !matches!(opts.target, Target::App { .. }) {
+            session.target = format!("{}@display:{screen_id}", session.target);
+        }
         session.save(&dir)?;
 
         let shared = Arc::new(Shared { writer: Mutex::new(Some(writer)), error: Mutex::new(None), failed: AtomicBool::new(false) });
@@ -174,7 +205,7 @@ impl Recording {
             bail!("開始擷取失敗：{e:?}");
         }
 
-        Ok(Self { dir, stream, shared, session, started: Instant::now(), paused_since: None, paused_total: Duration::ZERO })
+        Ok(Self { dir, notice, stream, shared, session, started: Instant::now(), paused_since: None, paused_total: Duration::ZERO })
     }
 
     pub fn is_paused(&self) -> bool {
@@ -260,7 +291,8 @@ pub fn list_sources() -> Result<String> {
     let content = SCShareableContent::get().map_err(|e| anyhow!("取得螢幕內容失敗：{e:?}"))?;
     out.push_str("螢幕：\n");
     for d in content.displays() {
-        out.push_str(&format!("  id={} {}x{}\n", d.display_id(), d.width(), d.height()));
+        let main = if d.display_id() == main_display_id() { "（主螢幕）" } else { "" };
+        out.push_str(&format!("  id={} {}x{}{main}\n", d.display_id(), d.width(), d.height()));
     }
     out.push_str("視窗（在畫面上）：\n");
     for w in content.windows().into_iter().filter(|w| w.is_on_screen()) {
